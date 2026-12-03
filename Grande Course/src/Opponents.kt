@@ -50,10 +50,7 @@ class Opponents(private val selectedCarId: String) {
         return best
     }
 
-    /**
-     * Старт «в линию»: 4 машины на одной дистанции (dist = 0),
-     * каждая — на своей полосе. Полосы перемешиваются случайно.
-     */
+    /** Старт в линию: все на dist=0, каждый на своей случайной полосе. */
     private fun buildStartLine(): MutableList<Float> {
         val order = lanes.toMutableList()
         order.shuffle(rng)
@@ -71,8 +68,6 @@ class Opponents(private val selectedCarId: String) {
         }
 
         val laneOrder = buildStartLine()
-
-        // Первая полоса — игрок, все на dist = 0 (стартовая прямая)
         playerStartX = laneOrder[0]
         playerStartDist = 0f
 
@@ -80,18 +75,18 @@ class Opponents(private val selectedCarId: String) {
 
         availableCars.forEachIndexed { index, car ->
             val startX = laneOrder[index + 1]
-            val startDist = 0f
 
             val style = styleOrder[index % styleOrder.size]
 
+            // Базовая скорость ближе к максимуму машины: 85-93% + стиль.
             val styleSpeedMul = when (style) {
-                BotStyle.AGGRESSIVE -> 1.08f
+                BotStyle.AGGRESSIVE -> 1.05f
                 BotStyle.STEADY -> 1.00f
                 BotStyle.ERRATIC -> 0.95f
                 BotStyle.DEFENSIVE -> 0.90f
             }
             val baseSpeed =
-                (car.maxSpeed * 0.78f + rng.nextFloat() * 15f) * styleSpeedMul
+                car.maxSpeed * (0.85f + rng.nextFloat() * 0.08f) * styleSpeedMul
 
             val amp = when (style) {
                 BotStyle.AGGRESSIVE -> 10f
@@ -107,12 +102,12 @@ class Opponents(private val selectedCarId: String) {
                     y = 0f,
                     speed = baseSpeed,
                     baseSpeed = baseSpeed,
-                    distance = startDist,
+                    distance = 0f,
                     targetX = startX,
-                    nextLaneChange = 350f + rng.nextFloat() * 700f,
+                    nextLaneChange = 200f + rng.nextFloat() * 400f,
                     laneStep = 0,
                     style = style,
-                    speedFreq = 0.0006f + rng.nextFloat() * 0.002f,
+                    speedFreq = 0.0006f + rng.nextFloat() * 0.0016f,
                     speedPhase = rng.nextFloat() * 6.283f,
                     speedAmp = amp
                 )
@@ -120,24 +115,35 @@ class Opponents(private val selectedCarId: String) {
         }
     }
 
+    /**
+     * Выбор следующей полосы.
+     * Приоритет — освободить полосу игрока, когда он рядом.
+     */
     private fun pickNextLane(
         enemy: Opponent,
         playerDist: Float,
         playerX: Float
     ): Int {
         val cur = laneIndex(enemy.x)
+        val playerLane = laneIndex(playerX)
+        val gap = enemy.distance - playerDist
+        val playerNear = abs(gap) < 350f
+
+        val candidates = (0..3).filter { it != cur }
+        if (candidates.isEmpty()) return cur
+
+        // Окно для проезда: бот в полосе игрока и игрок близко — уходим.
+        if (playerNear && cur == playerLane) {
+            val away = candidates.filter { it != playerLane }
+            if (away.isNotEmpty()) return away.random(rng)
+        }
 
         return when (enemy.style) {
             BotStyle.AGGRESSIVE -> {
-                val closeBehind = (playerDist - enemy.distance) in 30f..450f
-                if (closeBehind) {
-                    val playerLane = laneIndex(playerX)
-                    val candidates = (0..3).filter { it != playerLane && it != cur }
-                    if (candidates.isNotEmpty()) candidates.random(rng)
-                    else (0..3).filter { it != cur }.random(rng)
-                } else {
-                    (0..3).filter { it != cur }.random(rng)
-                }
+                // Не вставать в полосу игрока, если он рядом.
+                val away = candidates.filter { it != playerLane }
+                if (playerNear && away.isNotEmpty()) away.random(rng)
+                else candidates.random(rng)
             }
             BotStyle.STEADY -> {
                 val dir = when (cur) {
@@ -147,9 +153,9 @@ class Opponents(private val selectedCarId: String) {
                 }
                 (cur + dir).coerceIn(0, 3)
             }
-            BotStyle.ERRATIC -> (0..3).filter { it != cur }.random(rng)
+            BotStyle.ERRATIC -> candidates.random(rng)
             BotStyle.DEFENSIVE -> {
-                if (rng.nextFloat() < 0.45f) cur
+                if (rng.nextFloat() < 0.3f) cur
                 else {
                     val dir = if (rng.nextBoolean()) 1 else -1
                     (cur + dir).coerceIn(0, 3)
@@ -160,31 +166,75 @@ class Opponents(private val selectedCarId: String) {
 
     fun update(delta: Float, playerDist: Float = 0f, playerX: Float = 0f) {
         enemies.forEach { enemy ->
+            val gap = enemy.distance - playerDist   // + = бот впереди
+
+            // ----- 1. Chase / pull-back -----
+            val chaseBoost = when {
+                gap < -1000f -> 40f
+                gap < -600f  -> 30f
+                gap < -300f  -> 22f
+                gap < -120f  -> 15f
+                gap < -50f   -> 8f
+                else         -> 0f
+            } + when (enemy.style) {
+                BotStyle.AGGRESSIVE -> 5f
+                BotStyle.STEADY     -> 2f
+                BotStyle.ERRATIC    -> 3f
+                BotStyle.DEFENSIVE  -> 0f
+            }
+
+            val pullBack = when {
+                gap > 900f -> -15f
+                gap > 500f -> -8f
+                gap > 300f -> -3f
+                else       -> 0f
+            }
+
+            val maxLimit = enemy.car.maxSpeed * 1.15f
+            val targetSpeed =
+                (enemy.baseSpeed + chaseBoost + pullBack)
+                    .coerceIn(50f, maxLimit)
+
+            // Лёгкое колебание для живости
             val wave = sin(
                 enemy.distance * enemy.speedFreq + enemy.speedPhase
-            ) * enemy.speedAmp
-            enemy.speed = (enemy.baseSpeed + wave).coerceAtLeast(60f)
+            ) * enemy.speedAmp * 0.5f
+
+            // Плавно подтягиваем скорость к целевой
+            val desired = (targetSpeed + wave).coerceIn(50f, maxLimit)
+            enemy.speed += (desired - enemy.speed) * 3f * delta
 
             enemy.distance += enemy.speed * delta
 
-            if (enemy.distance >= enemy.nextLaneChange) {
-                val nextLane = pickNextLane(enemy, playerDist, playerX)
-                enemy.targetX = lanes[nextLane]
+            // ----- 2. Перестроение -----
+            val cur = laneIndex(enemy.x)
+            val playerLane = laneIndex(playerX)
+            val playerNear = abs(gap) < 350f
+            val needGiveWay = playerNear && cur == playerLane
 
-                val baseInterval = when (enemy.style) {
-                    BotStyle.AGGRESSIVE -> 350f
-                    BotStyle.STEADY -> 700f
-                    BotStyle.ERRATIC -> 450f
-                    BotStyle.DEFENSIVE -> 1000f
+            if (enemy.distance >= enemy.nextLaneChange || needGiveWay) {
+                val nextLane = pickNextLane(enemy, playerDist, playerX)
+                if (nextLane != cur) {
+                    enemy.targetX = lanes[nextLane]
                 }
-                enemy.nextLaneChange += baseInterval + rng.nextFloat() * 400f
+
+                // Короче интервалы — боты суетятся, но не хаотично.
+                val baseInterval = when (enemy.style) {
+                    BotStyle.AGGRESSIVE -> 180f
+                    BotStyle.STEADY     -> 280f
+                    BotStyle.ERRATIC    -> 220f
+                    BotStyle.DEFENSIVE  -> 450f
+                }
+                enemy.nextLaneChange =
+                    enemy.distance + baseInterval + rng.nextFloat() * 250f
             }
 
+            // ----- 3. Плавный уход в выбранную полосу -----
             val turnSpeed = when (enemy.style) {
                 BotStyle.AGGRESSIVE -> 3.0f
-                BotStyle.STEADY -> 2.0f
-                BotStyle.ERRATIC -> 4.5f
-                BotStyle.DEFENSIVE -> 1.8f
+                BotStyle.STEADY     -> 2.0f
+                BotStyle.ERRATIC    -> 4.5f
+                BotStyle.DEFENSIVE  -> 1.8f
             }
             val amount = (turnSpeed * delta).coerceIn(0f, 1f)
             enemy.x += (enemy.targetX - enemy.x) * amount
