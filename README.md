@@ -1,3 +1,9 @@
+<div align="center">
+  <img src="https://github.com/Tigrib35/Grande-Course/blob/main/images/grande-course.gif" 
+       alt="Grande Course" 
+       width="800">
+</div>
+
 # 🏁 Grande Course
 
 **Grande Course** — аркадная гоночная игра, разработанная на Kotlin с использованием Compose Multiplatform (Desktop).
