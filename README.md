@@ -1,7 +1,7 @@
 # 🏁 Grande course
 
 > **Четыре разработчика. Одна мечта. Ноль бюджета.**
-> Дневник разработки гоночной игры, которую мы делаем своими руками.
+> Дневник разработки гоночной игры, которую мы делаем своими руками..
 
 ![status](https://img.shields.io/badge/status-in%20development-yellow)
 ![coffee](https://img.shields.io/badge/coffee-consumed-∞-brown)
